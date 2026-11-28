@@ -18,12 +18,21 @@ conda activate "$ENV_NAME"
 # wheel problem, the known-good fallback pair is verl==0.4.1 + vllm==0.8.5.post1.
 pip install vllm==0.9.1
 pip install verl==0.5.0
+# Unpinned, pip now resolves packages far newer than vllm 0.9.1 / verl 0.5.0
+# (mid-2025): transformers 5.x breaks `import vllm` ("'aimv2' is already used
+# by a Transformers config", from 4.54 on), and datasets 5.x needs a
+# huggingface_hub that transformers 4.x rejects. Pin a consistent set.
+pip install "transformers==4.53.3" "datasets==3.6.0" "pandas==2.3.1" "pyarrow==20.0.0"
+# RunPod's PyTorch template sets HF_HUB_ENABLE_HF_TRANSFER=1, and HF downloads
+# fail without this package.
+pip install hf_transfer
 
-# FSDP training path wants flash-attn; qwen3-0.6B falls back to SDPA
-# without it, which is slower but correct — so failure here is non-fatal.
-pip install flash-attn --no-build-isolation || echo "WARN: flash-attn build failed, continuing with SDPA"
+# Required: verl 0.5.0's dp_actor.py imports flash_attn.bert_padding on any
+# CUDA machine, so training cannot start without it.
+pip install flash-attn --no-build-isolation
+python -c "from flash_attn.bert_padding import pad_input" \
+    || { echo "ERROR: flash-attn is not importable; verl's actor needs it" >&2; exit 1; }
 
-pip install datasets pandas pyarrow
 
 python -c "import verl, vllm; print('verl', verl.__version__, '| vllm', vllm.__version__)"
 nvidia-smi --query-gpu=name,memory.total --format=csv
