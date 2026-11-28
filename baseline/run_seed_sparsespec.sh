@@ -55,9 +55,8 @@ SPARSESPEC_ARGS=(
     # BASE_ARGS. Sampling (T=1.0, top_p=1.0, top_k=-1, n=8), the memory share
     # (gpu_memory_utilization=0.45) and free_cache_engine=True are inherited.
     actor_rollout_ref.rollout.name=sparsespec
-    # The engine runs on one GPU. verl's default is 2, and _build_rollout
-    # asserts it divides the world size (1 here).
-    actor_rollout_ref.rollout.tensor_model_parallel_size=1
+    # tensor_model_parallel_size=1 (one GPU) is inherited from BASE_ARGS
+    # (CONFIG_VERSION v2); the engine refuses any other value.
     # Proposal 3.1 treatment config: draft length k=8, PillarAttn s=0.05,
     # minimum sparse budget 128 tokens (paper default).
     +actor_rollout_ref.rollout.sparsespec.engine="$SPARSESPEC_ENGINE"

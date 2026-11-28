@@ -146,7 +146,6 @@ Config block the run script adds (nothing outside `actor_rollout_ref.rollout.*`)
 
 ```
 actor_rollout_ref.rollout.name=sparsespec
-actor_rollout_ref.rollout.tensor_model_parallel_size=1
 +actor_rollout_ref.rollout.sparsespec.engine=sparsespec
 +actor_rollout_ref.rollout.sparsespec.spec_stride=8
 +actor_rollout_ref.rollout.sparsespec.budget_ratio=0.05
@@ -299,11 +298,9 @@ transfer). For a like-for-like generation time also compare `timing_s/generate_s
 
 ## Still open
 
-1. **The baseline config looks like it cannot start on one GPU.** `grpo_base.sh` does not set
-   `rollout.tensor_model_parallel_size`; verl 0.5.0's default is 2 and `_build_rollout` asserts it
-   divides the world size (1). If the baseline did run on the box, something there differs from the
-   committed config. I did not touch `grpo_base.sh`; the SparseSpec script sets the key to 1 inside its
-   own rollout block. If the baseline needs the same line, that is a `CONFIG_VERSION` bump for the group.
+1. **Resolved (CONFIG_VERSION v2):** `grpo_base.sh` now sets `rollout.tensor_model_parallel_size=1`
+   for both arms (verl 0.5.0's default 2 fails `_build_rollout`'s world-size check on one GPU); the
+   SparseSpec script inherits it instead of setting it.
 2. **Which admission mode the real run uses**: settled as a rule (section "Concurrency"); the outcome
    depends on the bundle.
 3. **Step-25 negative control.** If it comes back `negative_control_underpowered`, rerun on step 50
