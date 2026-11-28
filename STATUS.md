@@ -37,6 +37,7 @@ step, names the failed command and says what to send back.
 | Async scheduling, sampling-law test | Out of scope, unchanged. | |
 | Host RAM | Total and available RAM are recorded in the bundle; `smoke_compare` says whether a larger `cpu_offload_ratio` would fit. | `env/host.txt`, `smoke_compare.md` |
 | Admission | New flag `rollout.sparsespec.admission=worst_case\|host_guard`. `worst_case` stays the default. | section "Concurrency" below |
+| Admission mode of the real run | Decided from the `worst_case` vs `host_guard` smoke comparison in the bundle (Dylan, 2026-11-28); rule in section "Concurrency". | `gates/smoke_compare.md`, `SUMMARY.txt` |
 | `max_batch_size` | Stays 64. It cannot usefully be raised to vLLM's 256; numbers below. | section "Concurrency" below |
 
 ## Choices I made that you should confirm
@@ -213,10 +214,19 @@ buffer allows at most 126 requests with 1024-token prompts. What decides concurr
 vLLM as well: its 256 is reachable only while sequences average under about 550 tokens. The honest
 comparison is realised concurrency, which both smoke runs report (`batch_size_mean`, `inflight_peak`).
 
-Recommendation: decide after the smoke comparison. If `host_guard` passes its GPU tests and its smoke,
-and its gen time is better, launch the real run with `SPARSESPEC_ADMISSION=host_guard`: dynamic KV
-offloading is part of the method under test, and `worst_case` hides it. If the box has the RAM
-(`smoke_compare.md` says), `cpu_offload_ratio=3.0` on top lifts `host_guard` to the full 64.
+**Which mode the real run uses is decided from the smoke comparison** (decision of 2026-11-28). The
+rule I will apply when the bundle arrives, unless you change it: launch with
+`SPARSESPEC_ADMISSION=host_guard` if all of these hold, otherwise with the default `worst_case`.
+
+1. Both `host_guard` GPU test stages passed (`gpu_unit_tests_host_guard`,
+   `gpu_unit_tests_offload_host_guard`).
+2. `smoke_host_guard` and its 3d check passed, with no "restoring an offloaded request that is still
+   prefilling" warning in its log.
+3. Its `timing_s/gen` on steps 2 and 3 is lower than the `worst_case` smoke's.
+
+Why prefer `host_guard` when it qualifies: dynamic KV offloading is part of the method under test, and
+`worst_case` hides it. `cpu_offload_ratio` stays at its default for the real run (it was not part of the
+smoke); `smoke_compare.md` says whether 3.0 would fit the box's RAM, for a later run.
 
 ## Things the brief assumed that turned out different
 
@@ -294,7 +304,8 @@ transfer). For a like-for-like generation time also compare `timing_s/generate_s
    divides the world size (1). If the baseline did run on the box, something there differs from the
    committed config. I did not touch `grpo_base.sh`; the SparseSpec script sets the key to 1 inside its
    own rollout block. If the baseline needs the same line, that is a `CONFIG_VERSION` bump for the group.
-2. **Which admission mode the real run uses** (see the recommendation above). Decide from the bundle.
+2. **Which admission mode the real run uses**: settled as a rule (section "Concurrency"); the outcome
+   depends on the bundle.
 3. **Step-25 negative control.** If it comes back `negative_control_underpowered`, rerun on step 50
    (RUNBOOK section 5) or accept the tracking coefficients; a threshold change is not on the table.
 4. **Upstream observation, not fixed:** after a KV restore the sparse-attention selection of that request
