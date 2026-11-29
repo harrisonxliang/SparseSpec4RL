@@ -288,6 +288,11 @@ def _spec_decode_counters(llm) -> dict | None:
 
 class VllmArm:
     def __init__(self, args, arm: str, model_dir: str):
+        # In-process engine core, as verl runs it (distributed_executor_backend="external_launcher").
+        # vLLM 0.9's default forks an engine-core process, which fails with "Cannot re-initialize CUDA
+        # in forked subprocess" once this process has touched CUDA, and would also let vLLM overlap
+        # its scheduling with the GPU in a way the training rollout never does.
+        os.environ.setdefault("VLLM_ENABLE_V1_MULTIPROCESSING", "0")
         from vllm import LLM, SamplingParams
         from vllm.sampling_params import RequestOutputKind
 
