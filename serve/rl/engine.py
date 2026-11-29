@@ -12,10 +12,23 @@ offline job and exits. RL needs one engine for the whole training run that
 The engine is built the way ``run_inference`` builds it (same classes, same
 order); the differences are listed in ``SparseSpecEngine.__init__``.
 
+Two draft caches (``kv_cache``), both upstream classes:
+
+* ``pillar`` (default, the method under test): PillarAttn, the draft reads the
+  top-k tokens of the previous verify pass' attention scores.
+* ``streaming``: the fixed-window ablation, the draft reads the first
+  ``num_sink_tokens`` tokens plus the most recent ones (StreamingLLM-style),
+  at the same budget (``budget_ratio`` / ``num_min_budget``).
+
+Both get the SAME memory plan (sized for pillar's larger buffers), so the KV
+pool and therefore concurrency are identical and the two differ only in which
+tokens the draft attends to. Verification is full attention either way, so
+the output distribution is the target's for both.
+
 Requires CUDA, flashinfer (the fork in 3rdparty/), RAFT and triton. Importing
 this module on a machine without them fails; that is intentional (no stubs).
-One engine per process: the pillar KV-cache class keeps kernel buffers in
-class attributes.
+One engine per process: the KV-cache classes keep kernel buffers in class
+attributes.
 """
 
 from __future__ import annotations
@@ -40,6 +53,7 @@ from serve.model.config import ModelArgs
 from serve.model.graph_model import CUDAGraphModelWrapper
 from serve.model.model import KVPool, Transformer
 from serve.request.kv_cache_ptr.pillar import PillarCachePtr
+from serve.request.kv_cache_ptr.streaming import StreamingCachePtr
 from serve.request.request import Request
 from serve.rl.base import (
     FINISH_LENGTH,
@@ -74,6 +88,11 @@ from serve.sampling.rejection_sampler import RejectionSampler
 from serve.utils import ctx_torch_default, dtype_to_bytes, global_logging_config, str_to_dtype
 
 logger = logging.getLogger(__name__)
+
+# draft caches the engine supports (``kv_cache``), see the module docstring
+KV_CACHE_CLASSES = {"pillar": PillarCachePtr, "streaming": StreamingCachePtr}
+# tokens at the start of the context the draft always reads (streaming: the sinks of the window)
+NUM_SINK_TOKENS = 4
 
 
 def resolve_model_dir(model_path: str) -> str:
@@ -174,6 +193,9 @@ class SparseSpecEngine(RolloutEngine):
         * ``expected_max_prompt_len`` / ``expected_max_new_tokens`` (the
           rollout's prompt_length / response_length) let the workload checks
           run at construction instead of at the first long prompt.
+        * ``kv_cache="streaming"`` (the fixed-window ablation) keeps pillar's
+          memory plan and buffer limits, which are at least as large as what
+          the streaming class allocates, so both caches get the same KV pool.
         """
         if not logging.getLogger().hasHandlers():
             global_logging_config()
@@ -182,8 +204,12 @@ class SparseSpecEngine(RolloutEngine):
         # RUNBOOK tells the operator to read them: keep this package at INFO whatever the host chose
         # (only serve.rl; upstream's scheduler logs a heartbeat at INFO every 100 iterations).
         logging.getLogger("serve.rl").setLevel(logging.INFO)
-        if kv_cache != "pillar":
-            raise NotImplementedError(f"kv_cache={kv_cache!r}: the RL engine implements PillarAttn ('pillar') only")
+        if kv_cache not in KV_CACHE_CLASSES:
+            raise NotImplementedError(
+                f"kv_cache={kv_cache!r}: the RL engine implements {sorted(KV_CACHE_CLASSES)} "
+                "('full' has no draft, use stock vLLM for that)"
+            )
+        cache_cls = KV_CACHE_CLASSES[kv_cache]
         if batch_policy not in ("greedy", "naive"):
             # 'random' draws from Python's global RNG, which the engine does not own
             raise ValueError(f"batch_policy must be 'greedy' or 'naive', got {batch_policy!r}")
@@ -193,9 +219,10 @@ class SparseSpecEngine(RolloutEngine):
             raise ValueError(f"admission must be one of {ADMISSION_MODES}, got {admission!r}")
         if not torch.cuda.is_available():
             raise RuntimeError("SparseSpecEngine needs a CUDA device")
-        if PillarCachePtr._INITIALIZED != 0:
+        # PillarCachePtr subclasses StreamingCachePtr, so either one initialised marks the process as used
+        if PillarCachePtr._INITIALIZED != 0 or StreamingCachePtr._INITIALIZED != 0:
             raise RuntimeError(
-                "a SparseSpecEngine already exists in this process (the pillar KV-cache class keeps its kernel "
+                "a SparseSpecEngine already exists in this process (the KV-cache classes keep their kernel "
                 "buffers in class attributes); use one engine per process"
             )
 
@@ -266,6 +293,7 @@ class SparseSpecEngine(RolloutEngine):
                 )
             check_prob_offsets(self.max_batch_size, self.spec_stride, self.chunk_size, self.config.vocab_size)
 
+            # pillar's constants for both caches (see the class docstring): the plan stays identical
             self.limits = EngineLimits(
                 max_total_draft_kv_len=PillarCachePtr.MAX_TOTAL_DRAFT_KV_LEN,
                 max_total_verify_kv_len=PillarCachePtr.MAX_TOTAL_VERIFY_KV_LEN,
@@ -316,10 +344,10 @@ class SparseSpecEngine(RolloutEngine):
                 "spec_stride": self.spec_stride,
                 "budget_ratio": self.budget_ratio,
                 "num_min_budget": self.num_min_budget,
-                "num_sink_tokens": 4,
+                "num_sink_tokens": NUM_SINK_TOKENS,
                 "max_batch_size": self.max_batch_size,
             }
-            PillarCachePtr.initialize_class_metadata(
+            cache_cls.initialize_class_metadata(
                 dtype=self.dtype,
                 head_dim=self.config.head_dim,
                 num_qo_heads=self.config.num_qo_heads,
@@ -336,7 +364,7 @@ class SparseSpecEngine(RolloutEngine):
                 capacity=self.plan.kv_capacity_tokens,
                 device=str(self.device),
                 dtype=self.dtype,
-                kv_cache_class=PillarCachePtr,
+                kv_cache_class=cache_cls,
                 page_size=1,
                 vanilla_backend=False,
                 cpu_capacity=self.plan.cpu_capacity_tokens,

@@ -11,6 +11,8 @@ process (``SparseSpecEngine`` allows one engine per process):
     #    test_offload_stress, test_admission_stats and test_return_logprobs_false
     #    (everything else is skipped with a reason). Combine with 2) for host_guard.
     SPARSESPEC_TEST_OFFLOAD_STRESS=1 python -m pytest serve/rl/tests/test_engine_gpu.py -v -s --log-cli-level=INFO
+    # 4) before the fixed-window replay ablation: 1) with the streaming draft cache
+    SPARSESPEC_TEST_KV_CACHE=streaming python -m pytest serve/rl/tests/test_engine_gpu.py -v -s --log-cli-level=INFO
 
 The whole module is SKIPPED unless CUDA is available and the custom flashinfer
 build imports (nothing is stubbed). If both are there, a failure to import
@@ -31,6 +33,8 @@ Environment variables
     SPARSESPEC_TEST_TIE_MARGIN       HF logit margin that still counts as a bf16 near-tie (default 1.0)
     SPARSESPEC_TEST_MAX_MEAN_DLOGP   bound on mean |delta log p| engine vs trainer forward (default 0.05)
     SPARSESPEC_TEST_ADMISSION        engine admission: worst_case (default) | host_guard
+    SPARSESPEC_TEST_KV_CACHE         draft cache: pillar (default) | streaming (the fixed-window ablation of
+                                     replay/; every test applies unchanged: verification is full attention)
     SPARSESPEC_TEST_OFFLOAD_STRESS   1 = offload stress process (see 3 above; default 0)
   only read with SPARSESPEC_TEST_OFFLOAD_STRESS=1:
     SPARSESPEC_TEST_KV_CAPACITY_TOKENS        GPU KV pool size (default 8192 tokens: with the defaults
@@ -101,6 +105,9 @@ MAX_MEAN_DLOGP = _env("SPARSESPEC_TEST_MAX_MEAN_DLOGP", "0.05", float)
 ADMISSION = os.environ.get("SPARSESPEC_TEST_ADMISSION", "worst_case")
 if ADMISSION not in memory.ADMISSION_MODES:
     raise ValueError(f"SPARSESPEC_TEST_ADMISSION={ADMISSION!r}: expected one of {memory.ADMISSION_MODES}")
+KV_CACHE = os.environ.get("SPARSESPEC_TEST_KV_CACHE", "pillar")
+if KV_CACHE not in ("pillar", "streaming"):
+    raise ValueError(f"SPARSESPEC_TEST_KV_CACHE={KV_CACHE!r}: expected 'pillar' or 'streaming'")
 OFFLOAD_STRESS = os.environ.get("SPARSESPEC_TEST_OFFLOAD_STRESS", "0") not in ("", "0")
 KV_CAPACITY_TOKENS = _env("SPARSESPEC_TEST_KV_CAPACITY_TOKENS", "8192", int)
 STRESS_NUM_REQUESTS = _env("SPARSESPEC_TEST_STRESS_NUM_REQUESTS", "24", int)
@@ -188,7 +195,7 @@ def engine(model_dir):
 
     extra = {"kv_capacity_tokens": KV_CAPACITY_TOKENS} if OFFLOAD_STRESS else {}
     print(
-        f"\n[engine] admission={ADMISSION}, offload stress process: {OFFLOAD_STRESS}"
+        f"\n[engine] admission={ADMISSION}, kv_cache={KV_CACHE}, offload stress process: {OFFLOAD_STRESS}"
         + (f" (kv_capacity_tokens={KV_CAPACITY_TOKENS})" if OFFLOAD_STRESS else "")
     )
     eng = SparseSpecEngine(
@@ -198,7 +205,7 @@ def engine(model_dir):
         spec_stride=SPEC_STRIDE,
         budget_ratio=BUDGET_RATIO,
         num_min_budget=NUM_MIN_BUDGET,
-        kv_cache="pillar",
+        kv_cache=KV_CACHE,
         cuda_graph=CUDA_GRAPH,
         seed=0,
         dtype="bfloat16",
@@ -206,7 +213,7 @@ def engine(model_dir):
         admission=ADMISSION,
         **extra,
     )
-    assert eng.admission == ADMISSION
+    assert eng.admission == ADMISSION and eng.kv_cache == KV_CACHE
     if OFFLOAD_STRESS:
         assert eng.kv_pool.capacity == eng.plan.kv_capacity_tokens == KV_CAPACITY_TOKENS
     print("\n[engine] memory plan:\n" + eng.plan.describe())
