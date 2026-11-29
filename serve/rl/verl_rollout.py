@@ -23,7 +23,7 @@ contract lets the SparseSpec arm change)::
       spec_stride: 8
       budget_ratio: 0.05
       num_min_budget: 128
-      kv_cache: pillar
+      kv_cache: pillar                # or "streaming" (fixed-window ablation; replay only)
       max_batch_size: 64
       cuda_graph: true
       admission: worst_case           # or "host_guard" (see serve/rl/scheduler.py)
@@ -111,6 +111,9 @@ class SparseSpecRolloutConfig:
         cfg.cpu_offload_ratio = float(cfg.cpu_offload_ratio)
         if cfg.transient_reserve_gb is not None:
             cfg.transient_reserve_gb = float(cfg.transient_reserve_gb)
+        cfg.kv_cache = str(cfg.kv_cache)
+        if cfg.kv_cache not in ("pillar", "streaming"):
+            raise ValueError(f"rollout.sparsespec.kv_cache must be 'pillar' or 'streaming', got {cfg.kv_cache!r}")
         cfg.admission = str(cfg.admission)
         if cfg.admission not in ("worst_case", "host_guard"):
             raise ValueError(
