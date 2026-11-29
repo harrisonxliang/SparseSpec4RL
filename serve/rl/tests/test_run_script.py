@@ -21,7 +21,7 @@ ROLLOUT = "actor_rollout_ref.rollout."
 EXPERIMENT_KEYS = {"trainer.experiment_name", "trainer.default_local_dir"}  # differ by EXP_NAME only
 RUN_ENV_VARS = ("SEED", "STEPS", "EXP_NAME", "SPARSESPEC_ENGINE", "MODEL_PATH", "DATA_DIR", "CKPT_ROOT",
                 "DRY_RUN", "REPO_ROOT", "PYTHONPATH", "ARGV_FILE", "CALLS_FILE", "PYTHONPATH_FILE",
-                "SPARSESPEC_CUDA_GRAPH", "SPARSESPEC_ADMISSION", "SPARSESPEC_CALC_LOGPROBS",
+                "SPARSESPEC_CUDA_GRAPH", "SPARSESPEC_ADMISSION", "SPARSESPEC_CALC_LOGPROBS", "SPARSESPEC_ASYNC",
                 "ALLOW_FULL_SIZE_REFERENCE")  # fmt: skip
 
 EXPECTED_ROLLOUT_CHANGES = {
@@ -34,6 +34,7 @@ EXPECTED_ROLLOUT_CHANGES = {
     ROLLOUT + "sparsespec.max_batch_size": "64",
     ROLLOUT + "sparsespec.cuda_graph": "True",
     ROLLOUT + "sparsespec.admission": "worst_case",
+    ROLLOUT + "sparsespec.async_cpu": "False",
     ROLLOUT + "calculate_log_probs": "True",
 }
 
@@ -370,17 +371,18 @@ def test_overrides_compose_with_verls_config(tk, dry_run):
         "max_batch_size": 64,
         "cuda_graph": True,
         "admission": "worst_case",
+        "async_cpu": False,
     }
     assert {k: type(v) for k, v in block.items()} == {
         "engine": str, "spec_stride": int, "budget_ratio": float, "num_min_budget": int,
-        "kv_cache": str, "max_batch_size": int, "cuda_graph": bool, "admission": str,
+        "kv_cache": str, "max_batch_size": int, "cuda_graph": bool, "admission": str, "async_cpu": bool,
     }  # fmt: skip
 
     parsed = SparseSpecRolloutConfig.from_rollout_config(rollout)  # a struct-mode DictConfig, as in the worker
     assert parsed == SparseSpecRolloutConfig(
         engine="sparsespec", spec_stride=8, budget_ratio=0.05, num_min_budget=128, kv_cache="pillar",
         max_batch_size=64, cuda_graph=True, seed=0, chunk_size=256, cpu_offload_ratio=1.5,
-        kv_capacity_tokens=None, transient_reserve_gb=None, admission="worst_case",
+        kv_capacity_tokens=None, transient_reserve_gb=None, admission="worst_case", async_cpu=False,
     )  # fmt: skip
 
     # what the rollout class reads, with the values the script intends
@@ -524,6 +526,7 @@ def test_composed_config_fits_the_memory_plan_on_the_a100(dry_run):
     [
         ({"SPARSESPEC_ADMISSION": "host_guard"}, "+" + ROLLOUT + "sparsespec.admission=", "worst_case", "host_guard"),
         ({"SPARSESPEC_CALC_LOGPROBS": "False"}, ROLLOUT + "calculate_log_probs=", "True", "False"),
+        ({"SPARSESPEC_ASYNC": "True"}, "+" + ROLLOUT + "sparsespec.async_cpu=", "False", "True"),
     ],
 )
 def test_admission_and_logprob_switches_change_exactly_their_override(dry_run, env, key, default, value):
@@ -558,6 +561,16 @@ def test_switched_overrides_compose_with_verls_config(dry_run):
     assert changed == {ROLLOUT + "sparsespec.admission", ROLLOUT + "calculate_log_probs"}
 
 
+def test_async_switch_composes_to_a_real_bool(dry_run):
+    from serve.rl.verl_rollout import SparseSpecRolloutConfig
+
+    rollout = compose(dry_run(SPARSESPEC_ASYNC="True")).actor_rollout_ref.rollout
+    assert rollout.sparsespec.async_cpu is True  # hydra turns "True" into a real bool
+    assert SparseSpecRolloutConfig.from_rollout_config(rollout).async_cpu is True
+    default = compose(dry_run()).actor_rollout_ref.rollout
+    assert SparseSpecRolloutConfig.from_rollout_config(default).async_cpu is False
+
+
 @pytest.mark.parametrize("value", ["hostguard", "worst-case", "HOST_GUARD", "none"])
 def test_invalid_admission_value_is_rejected_by_the_rollout_config(dry_run, value):
     """The script passes SPARSESPEC_ADMISSION through unchecked; the worker's config
@@ -573,4 +586,4 @@ def test_invalid_admission_value_is_rejected_by_the_rollout_config(dry_run, valu
 
 def test_empty_switches_fall_back_to_the_defaults(dry_run):
     """``${VAR:-default}``: an exported but empty variable means the default, not an empty override."""
-    assert dry_run(SPARSESPEC_ADMISSION="", SPARSESPEC_CALC_LOGPROBS="") == dry_run()
+    assert dry_run(SPARSESPEC_ADMISSION="", SPARSESPEC_CALC_LOGPROBS="", SPARSESPEC_ASYNC="") == dry_run()

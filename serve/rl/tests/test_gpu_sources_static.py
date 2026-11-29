@@ -248,12 +248,14 @@ def test_engine_supplies_every_job_argument_the_schedulers_read(src):
             "chunk_size", "kv_cache", "spec_stride", "batch_policy"} <= required  # fmt: skip
     assert required <= supplied, f"job arguments read upstream but not supplied: {sorted(required - supplied)}"
 
-    # the modes RLSpecScheduler insists on (it raises NotImplementedError otherwise)
+    # the admission policy RLSpecScheduler insists on (it raises NotImplementedError otherwise)
     literal = {
         k.value: ast.literal_eval(v) for k, v in zip(job_args.keys, job_args.values) if isinstance(v, ast.Constant)
     }
     assert literal["admit_policy"] == "offloading"
-    assert literal["async_cpu"] is False
+    # scheduling mode: the engine's own switch (default synchronous), see serve/rl/scheduler.py
+    async_value = {k.value: ast.unparse(v) for k, v in zip(job_args.keys, job_args.values)}["async_cpu"]
+    assert async_value == "self.async_cpu"
     assert literal["tp_ranks"] == 1
     # the scheduler is given the job arguments, the admission budget, the admission mode, the per-call
     # in-flight cap and whether to collect log-probs (generate's return_logprobs)

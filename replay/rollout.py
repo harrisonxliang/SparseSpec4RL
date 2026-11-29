@@ -362,6 +362,7 @@ def engine_opts(args, arm: str) -> dict:
     if spec["engine"] == "sparsespec":
         opts.update(
             admission=args.admission,
+            async_cpu=args.async_cpu,
             cpu_offload_ratio=args.cpu_offload_ratio,
             expected_max_prompt_len=args.max_prompt_length,
             expected_max_new_tokens=args.max_new_tokens,
@@ -437,6 +438,8 @@ def run_name(args) -> str:
             name += "_nograph"
         if args.admission != "worst_case":
             name += f"_{args.admission}"
+        if args.async_cpu:
+            name += "_async"
     return name
 
 
@@ -463,6 +466,7 @@ def run_config(args, model_dir: str) -> dict:
         "num_min_budget": args.num_min_budget,
         "kv_cache": ARMS[args.arm].get("kv_cache"),
         "admission": args.admission,
+        "async_cpu": bool(args.async_cpu) if ARMS[args.arm]["engine"] == "sparsespec" else None,
         "cpu_offload_ratio": args.cpu_offload_ratio,
         "cuda_graph": (not args.no_cuda_graph) if ARMS[args.arm]["engine"] != "vllm" else None,
         "vllm_enforce_eager": (
@@ -560,6 +564,10 @@ def build_parser() -> argparse.ArgumentParser:
     engine.add_argument("--budget-ratio", type=float, default=0.05, help="draft KV budget (sparsespec arms)")
     engine.add_argument("--num-min-budget", type=int, default=128)
     engine.add_argument("--admission", choices=["worst_case", "host_guard"], default="worst_case")
+    engine.add_argument(
+        "--async-cpu", action="store_true",
+        help="sparsespec arms: upstream's async CPU scheduling / delayed verification (default synchronous)",
+    )  # fmt: skip
     engine.add_argument("--cpu-offload-ratio", type=float, default=1.5)
     engine.add_argument("--no-cuda-graph", action="store_true", help="sparsespec arms: run without CUDA graphs")
     engine.add_argument("--ngram-tokens", type=int, default=5, help="vllm_ngram: num_speculative_tokens")

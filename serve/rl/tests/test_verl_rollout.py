@@ -1427,6 +1427,7 @@ def test_build_engine_passes_the_admission_settings_to_sparsespec_engine(tk, tin
             "kv_capacity_tokens": None,
             "transient_reserve_gb": None,
             "admission": "host_guard",
+            "async_cpu": False,
             "expected_max_prompt_len": PROMPT_LENGTH,
             "expected_max_new_tokens": RESPONSE_LENGTH,
         }

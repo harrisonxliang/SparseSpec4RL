@@ -33,6 +33,7 @@ Environment variables
     SPARSESPEC_TEST_TIE_MARGIN       HF logit margin that still counts as a bf16 near-tie (default 1.0)
     SPARSESPEC_TEST_MAX_MEAN_DLOGP   bound on mean |delta log p| engine vs trainer forward (default 0.05)
     SPARSESPEC_TEST_ADMISSION        engine admission: worst_case (default) | host_guard
+    SPARSESPEC_TEST_ASYNC            1 = async CPU scheduling (upstream's delayed verification; default 0)
     SPARSESPEC_TEST_KV_CACHE         draft cache: pillar (default) | streaming (the fixed-window ablation of
                                      replay/; every test applies unchanged: verification is full attention)
     SPARSESPEC_TEST_OFFLOAD_STRESS   1 = offload stress process (see 3 above; default 0)
@@ -105,6 +106,7 @@ MAX_MEAN_DLOGP = _env("SPARSESPEC_TEST_MAX_MEAN_DLOGP", "0.05", float)
 ADMISSION = os.environ.get("SPARSESPEC_TEST_ADMISSION", "worst_case")
 if ADMISSION not in memory.ADMISSION_MODES:
     raise ValueError(f"SPARSESPEC_TEST_ADMISSION={ADMISSION!r}: expected one of {memory.ADMISSION_MODES}")
+ASYNC_CPU = os.environ.get("SPARSESPEC_TEST_ASYNC", "0") not in ("", "0")
 KV_CACHE = os.environ.get("SPARSESPEC_TEST_KV_CACHE", "pillar")
 if KV_CACHE not in ("pillar", "streaming"):
     raise ValueError(f"SPARSESPEC_TEST_KV_CACHE={KV_CACHE!r}: expected 'pillar' or 'streaming'")
@@ -195,7 +197,8 @@ def engine(model_dir):
 
     extra = {"kv_capacity_tokens": KV_CAPACITY_TOKENS} if OFFLOAD_STRESS else {}
     print(
-        f"\n[engine] admission={ADMISSION}, kv_cache={KV_CACHE}, offload stress process: {OFFLOAD_STRESS}"
+        f"\n[engine] admission={ADMISSION}, async_cpu={ASYNC_CPU}, kv_cache={KV_CACHE}, "
+        f"offload stress process: {OFFLOAD_STRESS}"
         + (f" (kv_capacity_tokens={KV_CAPACITY_TOKENS})" if OFFLOAD_STRESS else "")
     )
     eng = SparseSpecEngine(
@@ -211,9 +214,10 @@ def engine(model_dir):
         dtype="bfloat16",
         device=DEVICE,
         admission=ADMISSION,
+        async_cpu=ASYNC_CPU,
         **extra,
     )
-    assert eng.admission == ADMISSION and eng.kv_cache == KV_CACHE
+    assert eng.admission == ADMISSION and eng.kv_cache == KV_CACHE and eng.async_cpu == ASYNC_CPU
     if OFFLOAD_STRESS:
         assert eng.kv_pool.capacity == eng.plan.kv_capacity_tokens == KV_CAPACITY_TOKENS
     print("\n[engine] memory plan:\n" + eng.plan.describe())
@@ -628,7 +632,11 @@ def test_stats_are_sane(engine, prompts, eos):
     assert len(iters) == stats["num_iters"]
     assert all(0.0 < t <= stats["gen_s"] and 1 <= running <= inflight for t, running, inflight in iters)
     assert [t for t, _, _ in iters] == sorted(t for t, _, _ in iters)
-    assert max(finish) == pytest.approx(iters[-1][0])  # the last pass finished the last request
+    if ASYNC_CPU:
+        # the last STALL is verified in a call after the last forward pass (no pass, no timeline entry)
+        assert max(finish) >= iters[-1][0]
+    else:
+        assert max(finish) == pytest.approx(iters[-1][0])  # the last pass finished the last request
     assert sum(running for _, running, _ in iters) / len(iters) == pytest.approx(stats["batch_size_mean"])
 
 

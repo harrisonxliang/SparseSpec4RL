@@ -29,6 +29,7 @@
 #   HEADLINE_BATCHES  timed batches per headline run                            (4)
 #   SWEEP_BATCHES     timed batches per sweep run                               (1)
 #   SPARSESPEC_ADMISSION  worst_case | host_guard: use the mode of the real SparseSpec run (worst_case)
+#   SPARSESPEC_ASYNC      1 = sparsespec arms use async CPU scheduling (--async-cpu)    (0)
 #   BASELINE_ENV / SPARSESPEC_ENV   conda envs                          (verl-baseline / verl-sparsespec)
 #   RESULTS_DIR       where results go                                        (<repo>/replay/results)
 #   EXTRA_ARGS        appended to every replay.rollout command line (e.g. "--skip-preflight")
@@ -50,6 +51,7 @@ HEADLINE_ARMS=${HEADLINE_ARMS:-vllm vllm_graph vllm_ngram sparsespec}
 HEADLINE_BATCHES=${HEADLINE_BATCHES:-4}
 SWEEP_BATCHES=${SWEEP_BATCHES:-1}
 SPARSESPEC_ADMISSION=${SPARSESPEC_ADMISSION:-worst_case}
+SPARSESPEC_ASYNC=${SPARSESPEC_ASYNC:-0}
 BASELINE_ENV=${BASELINE_ENV:-verl-baseline}
 SPARSESPEC_ENV=${SPARSESPEC_ENV:-verl-sparsespec}
 RESULTS_DIR=${RESULTS_DIR:-$REPO_ROOT/replay/results}
@@ -125,7 +127,8 @@ replay() {
     local -a cmd=(python -m replay.rollout --ckpt "$ckpt" --step "$step" --arm "$arm" --tag "$tag"
         --out-dir "$RESULTS_DIR" "$@")
     case "$arm" in
-        sparsespec*) cmd+=(--admission "$SPARSESPEC_ADMISSION") ;;
+        sparsespec*) cmd+=(--admission "$SPARSESPEC_ADMISSION")
+            [ "$SPARSESPEC_ASYNC" = "1" ] && cmd+=(--async-cpu) ;;
     esac
     [ "$FORCE" = "1" ] && cmd+=(--force)
     # shellcheck disable=SC2206  # EXTRA_ARGS is a word list on purpose

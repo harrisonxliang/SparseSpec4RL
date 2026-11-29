@@ -82,7 +82,7 @@ from serve.rl.memory import (
     plan_memory,
     request_token_need,
 )
-from serve.rl.scheduler import RLSpecScheduler
+from serve.rl.scheduler import PLACEHOLDER, RLSpecScheduler
 from serve.rl.weights import load_weights_inplace, parameter_pointers, unique_parameter_bytes, verify_weights
 from serve.sampling.rejection_sampler import RejectionSampler
 from serve.utils import ctx_torch_default, dtype_to_bytes, global_logging_config, str_to_dtype
@@ -169,6 +169,7 @@ class SparseSpecEngine(RolloutEngine):
         admission: str = "worst_case",
         expected_max_prompt_len: int | None = None,
         expected_max_new_tokens: int | None = None,
+        async_cpu: bool = False,
     ):
         """Build the engine like ``run_inference`` does. Differences:
 
@@ -185,9 +186,13 @@ class SparseSpecEngine(RolloutEngine):
           would switch the trainer in the same process to bf16-on-cuda).
         * Tied ``lm_head`` / ``embed_tokens`` share one storage again
           (``from_pretrained`` + ``.to(device)`` leaves two equal copies).
-        * Scheduling is synchronous (``async_cpu=False``), admission is
-          ``offloading`` with the guards in ``RLSpecScheduler``:
-          ``admission="worst_case"`` (default) or ``"host_guard"``.
+        * Scheduling is synchronous by default (``async_cpu=False``: the GPU
+          waits while the host processes each pass). ``async_cpu=True`` is
+          upstream's delayed verification (what its own scripts run): the next
+          pass is launched before the host processes the previous one; see
+          ``serve/rl/scheduler.py``. Admission is ``offloading`` with the
+          guards in ``RLSpecScheduler``: ``admission="worst_case"`` (default)
+          or ``"host_guard"``.
         * ``transient_reserve_gb=None`` reserves the worst-case sampler /
           verification scratch for ``max_batch_size`` (at least 2 GiB).
         * ``expected_max_prompt_len`` / ``expected_max_new_tokens`` (the
@@ -238,6 +243,7 @@ class SparseSpecEngine(RolloutEngine):
         self.chunk_size = int(chunk_size)
         self.batch_policy = batch_policy
         self.admission = admission
+        self.async_cpu = bool(async_cpu)
         self.device = torch.device(device)
         self.dtype = str_to_dtype(dtype)
         self._closed = False
@@ -629,7 +635,7 @@ class SparseSpecEngine(RolloutEngine):
             "kv_cache": self.kv_cache,
             "eos_token_id": list(eos),
             "enable_wandb": False,
-            "async_cpu": False,
+            "async_cpu": self.async_cpu,
             "enable_cuda_graph": self.cuda_graph,
             "chunk_size": self.chunk_size,
             "batch_policy": self.batch_policy,
@@ -714,6 +720,9 @@ class SparseSpecEngine(RolloutEngine):
             token_ids, logprobs, reasons = [], [], []
             for request in requests:
                 response = list(request.token_ids[request.len_input :])
+                if PLACEHOLDER in response:
+                    # async scheduling: a token the host never read back (see RLSpecScheduler)
+                    raise RuntimeError(f"request {request.request_id}: response contains the async placeholder token")
                 toks, lps, reason = finalize_response(
                     response, request.rl_logprobs if return_logprobs else None, max_new_tokens, eos_set
                 )

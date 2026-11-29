@@ -3,9 +3,19 @@
 Needs CUDA + flashinfer + triton (it imports the real scheduler); only import
 this from ``serve.rl.engine``.
 
-What it adds on top of ``serve.scheduler.spec_scheduler.SpecScheduler``
-(synchronous mode only), without changing how tokens are drafted, verified
-or sampled:
+What it adds on top of ``serve.scheduler.spec_scheduler.SpecScheduler``,
+without changing how tokens are drafted, verified or sampled. Both of
+upstream's scheduling modes are supported:
+
+* synchronous (``async_cpu=False``): every pass' tokens are copied to the
+  host and processed before the next pass is launched (the GPU waits);
+* asynchronous (``async_cpu=True``, upstream's "delayed verification", what
+  its own scripts run): pass t+1 is launched before pass t's output is
+  processed. A new token is a placeholder (-233) on the host until the next
+  pass fills it in; a request whose verify pass ran in pass t sits out pass
+  t+1 as STALL and is verified (rejection sampling on pass t's
+  probabilities) while pass t+1 runs. Everything below is the same in both
+  modes except WHEN it happens, which the per-item notes say.
 
 1. Target log-probs. Every token that ends up in a response is distributed
    according to one row of the full-attention ("target") probability tensor
@@ -29,11 +39,23 @@ or sampled:
    verl's actor uses, and they are the exact ``p`` the accept/reject test
    used. They are gathered on the GPU once per iteration.
 
+   Async: a verify pass' rows are read when its STALL is verified (the next
+   call, whose probability tensor is that pass'), at the row recorded in
+   ``request.token_indptr``. The first response token is a placeholder after
+   the NORMAL pass that sampled it, so its row is kept and read in the next
+   call (same tensor rule), for active and offloaded requests alike.
+
 2. The response contract of stock vLLM: the EOS token is kept as the last
    response token and nothing after it survives. Upstream strips the EOS
    after a verify pass, skips the EOS scan while fewer than ``spec_stride+1``
    tokens were generated, and looks at the last PROMPT token while a prompt
-   is still being chunk-prefilled.
+   is still being chunk-prefilled (in async mode also right after prefill,
+   and it can retire a request with the -233 placeholder as its last token).
+
+   Async: the first response token is checked one call later, when the
+   request is DRAFT and the token is real; a hit truncates the speculative
+   placeholder after it. Verified tokens are checked when the STALL is
+   verified, exactly like a synchronous VERIFY.
 
 3. Admission control that cannot exhaust the KV pools (upstream would hit
    ``alloc_page_cpu``'s "Out of memory" assertion), in two modes:
@@ -83,6 +105,9 @@ logger = logging.getLogger(__name__)
 _NORMAL = Request.ReqExecType.NORMAL
 _DRAFT = Request.ReqExecType.DRAFT
 _VERIFY = Request.ReqExecType.VERIFY
+_STALL = Request.ReqExecType.STALL
+# upstream's host-side placeholder for a token the GPU has sampled but the host has not read yet
+PLACEHOLDER = -233
 
 
 @dataclass
@@ -120,12 +145,6 @@ class RLSpecScheduler(SpecScheduler):
         self._rl_admission = admission
         self._rl_inflight_cap = inflight_cap
         self._rl_collect_logprobs_on = bool(collect_logprobs)
-        if self.async_on:
-            raise NotImplementedError(
-                "RLSpecScheduler supports synchronous scheduling only (async_cpu=False): in async mode "
-                "verification runs one iteration late against the previous pass' probabilities, and the "
-                "target log-prob bookkeeping below has not been written or validated for that path"
-            )
         if self.admit_policy != "offloading":
             raise NotImplementedError("RLSpecScheduler requires admit_policy='offloading'")
         self._rl_eos = frozenset(int(t) for t in self.eos_token_id)
@@ -185,6 +204,8 @@ class RLSpecScheduler(SpecScheduler):
             self._rl_committed += head._rl_need
             head.rl_logprobs = []
             head.rl_finish_reason = None
+            head._rl_first_checked = False  # async: first response token not yet EOS-checked
+            head._rl_first_row = None  # async: row of the first response token, read next call
         in_flight = len(self.active_requests) + len(self.offload_requests)
         if in_flight > self.rl.peak_inflight:
             self.rl.peak_inflight = in_flight
@@ -216,7 +237,10 @@ class RLSpecScheduler(SpecScheduler):
     # completion: EOS kept, nothing after it
     # ------------------------------------------------------------------
     def is_request_complete(self, request: Request, check_idx: int = -1) -> bool:
-        assert check_idx == -1, "synchronous mode only"
+        # upstream passes check_idx=-2 in async mode to skip the placeholder;
+        # the RL rules below locate the tokens to check themselves
+        if self.async_on:
+            return self._rl_async_complete(request)
         status = request.status
         if status == _NORMAL:
             if not request.prefilled:
@@ -235,19 +259,52 @@ class RLSpecScheduler(SpecScheduler):
             # draft tokens are provisional until verified
             return False
         if status == _VERIFY:
-            # Called right after verify_outputs(): scan only the tokens that
-            # pass emitted, earliest first.
-            emitted = request._rl_last_emitted
-            eos_pos = first_eos_index(request.token_ids, self._rl_eos, start=len(request.token_ids) - emitted)
-            if eos_pos >= 0:
-                del request.token_ids[eos_pos + 1 :]
+            return self._rl_verified_complete(request)
+        raise AssertionError(f"unexpected request status in synchronous mode: {status}")
+
+    def _rl_verified_complete(self, request: Request) -> bool:
+        """Right after verify_outputs() (sync: VERIFY, async: STALL): scan only
+        the tokens that pass emitted, earliest first."""
+        emitted = request._rl_last_emitted
+        eos_pos = first_eos_index(request.token_ids, self._rl_eos, start=len(request.token_ids) - emitted)
+        if eos_pos >= 0:
+            del request.token_ids[eos_pos + 1 :]
+            request.rl_finish_reason = FINISH_STOP
+            return True
+        if request.len_kv_cache >= request.len_oracle_ctx:
+            request.rl_finish_reason = FINISH_LENGTH
+            return True
+        return False
+
+    def _rl_async_complete(self, request: Request) -> bool:
+        status = request.status
+        if status == _NORMAL:
+            # Prefilling, or prefill just finished: the first response token is
+            # the placeholder appended by this call. It is checked next call.
+            return False
+        if status == _DRAFT:
+            if request._rl_first_checked:
+                return False  # draft tokens are provisional until verified
+            first = request.len_input
+            if len(request.token_ids) <= first or request.token_ids[first] == PLACEHOLDER:
+                return False
+            # The first response token is real now (update_metadata_host ran
+            # before this call); what follows it is speculative.
+            request._rl_first_checked = True
+            if request.token_ids[first] in self._rl_eos:
+                del request.token_ids[first + 1 :]
                 request.rl_finish_reason = FINISH_STOP
                 return True
-            if request.len_kv_cache >= request.len_oracle_ctx:
+            if request.len_output + 1 <= 1:  # max_new_tokens == 1
+                del request.token_ids[first + 1 :]
                 request.rl_finish_reason = FINISH_LENGTH
                 return True
             return False
-        raise AssertionError(f"unexpected request status in synchronous mode: {status}")
+        if status == _VERIFY:
+            return False  # verified next call, as STALL
+        if status == _STALL:
+            return self._rl_verified_complete(request)
+        raise AssertionError(f"unexpected request status in asynchronous mode: {status}")
 
     # ------------------------------------------------------------------
     # verification bookkeeping
@@ -274,6 +331,26 @@ class RLSpecScheduler(SpecScheduler):
             used = self.kv_pool.capacity - self.kv_pool.num_free_pages
             if used > self.rl.peak_kv_used:
                 self.rl.peak_kv_used = used
+        if self.async_on:
+            # gen_token_probs_gpu is the PREVIOUS pass' tensor here. First
+            # response tokens sampled in that pass are real on the host now
+            # (offloaded requests included: update_metadata_host fills both).
+            for request in self.active_requests + self.offload_requests:
+                if getattr(request, "_rl_first_row", None) is not None:
+                    normal_jobs.append((request, request._rl_first_row))
+                    request._rl_first_row = None
+            for idx, request in enumerate(self.active_requests):
+                if request.status == _STALL:
+                    # verified in this call on the previous pass' rows
+                    request._rl_verify_row = request.token_indptr[0]
+                elif (
+                    token_indptr is not None
+                    and request.status == _NORMAL
+                    and request.len_kv_cache == request.len_token_ids
+                ):
+                    # prefill finished in THIS pass: its row is read next call
+                    request._rl_first_row = token_indptr[idx + 1] - 1
+        elif token_indptr is not None:
             for idx, request in enumerate(self.active_requests):
                 if request.status == _VERIFY:
                     # first row of this request's verify pass
@@ -317,6 +394,8 @@ class RLSpecScheduler(SpecScheduler):
             toks.extend(out_tokens)
         if not rows:
             return
+        if PLACEHOLDER in toks:
+            raise RuntimeError("target log-prob requested for a placeholder token (async bookkeeping bug)")
 
         device = gen_token_probs_gpu.device
         rows_t = torch.tensor(rows, dtype=torch.long, device=device)
