@@ -619,6 +619,18 @@ def test_stats_are_sane(engine, prompts, eos):
     assert 0.0 < stats["peak_mem_gb"] < torch.cuda.get_device_properties(torch.device(DEVICE)).total_memory / GIB
     assert stats["gen_s"] > 0.0
 
+    # the replay harness's timeline of the same call (replay/rollout.py: long-tail metrics)
+    timeline = engine.last_timeline
+    assert timeline is not None
+    finish = timeline["finish_s"]
+    assert len(finish) == len(batch) and all(t is not None and 0.0 < t <= stats["gen_s"] for t in finish), finish
+    iters = timeline["iters"]
+    assert len(iters) == stats["num_iters"]
+    assert all(0.0 < t <= stats["gen_s"] and 1 <= running <= inflight for t, running, inflight in iters)
+    assert [t for t, _, _ in iters] == sorted(t for t, _, _ in iters)
+    assert max(finish) == pytest.approx(iters[-1][0])  # the last pass finished the last request
+    assert sum(running for _, running, _ in iters) / len(iters) == pytest.approx(stats["batch_size_mean"])
+
 
 # ----------------------------------------------------------------------------
 # admission statistics (both admission modes; also in the offload-stress process)

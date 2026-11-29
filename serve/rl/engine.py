@@ -251,6 +251,7 @@ class SparseSpecEngine(RolloutEngine):
         self._process_peak_alloc = 0
         self._process_peak_reserved = 0
         self._warned_inflight_cap: set = set()
+        self._last_timeline: dict | None = None
 
         init_start = time.perf_counter()
         gc.collect()
@@ -727,6 +728,13 @@ class SparseSpecEngine(RolloutEngine):
                 logprobs.append(lps)
                 reasons.append(reason)
 
+            # seconds since the start of generate(), for the replay harness's long-tail metrics
+            # (diagnostics only: a missing time is None, never an error that could stop a training step)
+            finish_times = [getattr(request, "rl_finish_time", None) for request in requests]
+            self._last_timeline = {
+                "finish_s": [None if t is None else t - start for t in finish_times],
+                "iters": [(t - start, running, inflight) for t, running, inflight in scheduler.rl_timeline],
+            }
             rl = scheduler.rl
             stats = empty_stats()
             stats.update(
@@ -865,6 +873,14 @@ class SparseSpecEngine(RolloutEngine):
             other,
             self.inflight_cap(longest_prompt, max_new_tokens, other),
         )
+
+    @property
+    def last_timeline(self) -> dict | None:
+        """Timeline of the most recent successful ``generate``: ``finish_s[i]`` is
+        when prompt i's response completed and ``iters`` holds ``(t, running,
+        in_flight)`` after every forward pass, all in seconds since the call
+        started. None before the first call."""
+        return self._last_timeline
 
     def memory_report(self) -> dict:
         """Planned vs measured memory, for logs and STATUS.md."""

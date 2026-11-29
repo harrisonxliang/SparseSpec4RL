@@ -57,12 +57,18 @@ or sampled:
    admission waits one iteration instead.) A request that is still
    prefilling is therefore never the offload victim.
 
-4. Per-call statistics (verify cycles, acceptance, batch size, offloads).
+4. Per-call statistics (verify cycles, acceptance, batch size, offloads),
+   and a timeline for the replay harness: the wall-clock time each request
+   completed at (``request.rl_finish_time``) and, per forward pass, the time
+   and the number of running / in-flight requests (``rl_timeline``). The
+   scheduler is synchronous (the sampled tokens are on the host before
+   ``update_requests`` returns), so these times include the GPU work.
 """
 
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass
 
 import torch
@@ -129,6 +135,8 @@ class RLSpecScheduler(SpecScheduler):
         self._rl_committed = 0  # worst-case KV tokens of all in-flight requests
         self._rl_verify_jobs: list[tuple[Request, int, list[int]]] = []
         self.rl = SchedulerStats()
+        # (perf_counter, running, in flight) of every forward pass, taken when its tokens are on the host
+        self.rl_timeline: list[tuple[float, int, int]] = []
 
     # ------------------------------------------------------------------
     # admission
@@ -257,9 +265,12 @@ class RLSpecScheduler(SpecScheduler):
     def update_requests(self, token_indptr, gen_token_ids_gpu, gen_token_probs_gpu, input_metadata):
         self._rl_verify_jobs = []
         normal_jobs: list[tuple[Request, int]] = []
+        pass_counts = None
         if token_indptr is not None:
             self.rl.num_iters += 1
             self.rl.sum_active += len(self.active_requests)
+            # this pass' batch, counted where sum_active counts it (before completed requests leave)
+            pass_counts = (len(self.active_requests), len(self.active_requests) + len(self.offload_requests))
             used = self.kv_pool.capacity - self.kv_pool.num_free_pages
             if used > self.rl.peak_kv_used:
                 self.rl.peak_kv_used = used
@@ -277,7 +288,11 @@ class RLSpecScheduler(SpecScheduler):
         self._rl_collect_logprobs(normal_jobs, gen_token_probs_gpu)
         self._rl_verify_jobs = []
 
+        now = time.perf_counter()
+        if pass_counts is not None:
+            self.rl_timeline.append((now, *pass_counts))
         for request in completed:
+            request.rl_finish_time = now
             self._rl_committed -= request._rl_need
             num_response = request.len_token_ids - request.len_input
             if self._rl_collect_logprobs_on and len(request.rl_logprobs) != num_response:
