@@ -56,6 +56,15 @@ SPARSESPEC_CALC_LOGPROBS=${SPARSESPEC_CALC_LOGPROBS:-True}
 #           upstream's own scripts run (--async_cpu): the next pass is launched
 #           before the host processes the previous one.
 SPARSESPEC_ASYNC=${SPARSESPEC_ASYNC:-False}
+# Async needs the forward stream and the verification stream to run concurrently.
+# verl's Ray runtime env sets CUDA_DEVICE_MAX_CONNECTIONS=1 (a Megatron setting;
+# verl/trainer/constants_ppo.py) unless the driver already has it, which puts all
+# streams in one hardware queue: on the H100 step 1 then took 1349 s of generation
+# with acceptance 3.00, vs 387 s / 6.34 with 8 (CUDA's default). FSDP on one GPU
+# does not need 1. The baseline arm ran with verl's 1 (vLLM uses one stream).
+if [ "$SPARSESPEC_ASYNC" = "True" ] || [ "$SPARSESPEC_ASYNC" = "true" ]; then
+    export CUDA_DEVICE_MAX_CONNECTIONS=8
+fi
 
 SPARSESPEC_ARGS=(
     # ---- rollout engine block: the only sanctioned diff vs baseline ----
