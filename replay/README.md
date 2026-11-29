@@ -22,6 +22,53 @@ real vLLM or the SparseSpec engine yet.**
 | `verl-sparsespec` env with the gates passed | `HANDOFF.md`. **Do not run the sparsespec arms before the gates pass** |
 | The whole A100 free | each run checks with nvidia-smi and refuses to start next to another job |
 
+## First run on the box
+
+Run every step from the repo root.
+
+1. Check out the branch and check the inputs. You need the checkpoints (steps
+   that are missing are skipped, not failed) and the training parquet:
+
+   ```bash
+   git fetch origin && git checkout replay-harness
+   ls ~/ckpts/sparsespec_baseline/vllm_baseline_seed0/hf/
+   ls ~/data/sparsespec_baseline/math_l3to5_train.parquet
+   ```
+
+   If `hf/` is empty, the checkpoints still need `bash baseline/merge_checkpoints.sh vllm_baseline_seed0`.
+
+2. Run a smoke test on stock vLLM (about 5 minutes; it does not need the gates).
+   It must end with `[replay] complete`:
+
+   ```bash
+   conda run --no-capture-output -n verl-baseline env PYTHONPATH=. python -m replay.rollout \
+       --ckpt Qwen/Qwen3-0.6B --step 0 --arm vllm --tag smoke --num-prompts 4 --n 2 --max-new-tokens 512
+   ```
+
+3. Run the vLLM half of the headline in tmux. It does not need the gates, but
+   it needs the whole GPU, so it cannot run next to the SparseSpec training run:
+
+   ```bash
+   HEADLINE_ARMS="vllm vllm_graph vllm_ngram" EXPERIMENTS=headline bash replay/run_replay.sh
+   ```
+
+4. **Only after Dylan confirms the gates passed**, run the same smoke test on
+   SparseSpec, then everything else. Finished runs are skipped:
+
+   ```bash
+   unset INSTALL_PREFIX PREFIX; export CUDA_HOME=...     # the line from the SparseSpec env build (HANDOFF.md)
+   conda run --no-capture-output -n verl-sparsespec env PYTHONPATH=. python -m replay.rollout \
+       --ckpt Qwen/Qwen3-0.6B --step 0 --arm sparsespec --tag smoke --num-prompts 4 --n 2 --max-new-tokens 512
+   SPARSESPEC_ADMISSION=<mode Dylan picked> bash replay/run_replay.sh
+   ```
+
+5. Send back `replay/logs/` if anything fails, and `replay/results/` when the
+   runs are done. Do not fix or retry a failed run by hand.
+
+The first headline batch's `gen_s` in the log tells you how long the plan will
+take. If that is too long, cut the plan as shown below (fewer `STEPS`,
+`HEADLINE_BATCHES=2`).
+
 ## Running it
 
 ```bash
