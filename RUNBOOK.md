@@ -314,7 +314,7 @@ second line for a key that is already there (hydra: `Could not append to config`
 | Ctrl-C on the runner seems to do nothing | press it again after a few seconds (bash can swallow an interrupt that lands while it starts a helper process). The summary and the tarball are still written. |
 | a stage says `timed out`, later GPU stages are SKIPped as `GPU busy` | a hung stage; the runner stopped that stage's own processes. If memory is still held, the log lists the processes; nothing outside the runner's own process group is ever signalled. |
 | 3b `REFUSED` | prompts, EOS ids or model differ between the two envs (for example a different transformers version renders the chat template differently); nothing was compared |
-| `AssertionError: rollout world_size: 1 is not divisible by infer_tp: 2` in a **baseline** run | `grpo_base.sh` does not set `rollout.tensor_model_parallel_size`; verl's default is 2. Baseline owner's call (STATUS.md, still open). The SparseSpec script sets it to 1. |
+| `AssertionError: rollout world_size: 1 is not divisible by infer_tp: 2` in a **baseline** run | fixed in `CONFIG_VERSION` v2 (`grpo_base.sh` sets `rollout.tensor_model_parallel_size=1`); seeing it means the run used an older `grpo_base.sh`. |
 | `this env's verl does not have ... patch applied` | `bash integration/setup_env.sh verl-sparsespec` |
 | `ModuleNotFoundError: flashinfer`, `librmm.so is not found`, RAFT headers missing | the build is incomplete or `INSTALL_PREFIX` / `PREFIX` is set in the shell: `unset INSTALL_PREFIX PREFIX`, then `bash integration/build_sparsespec_env.sh --verify` |
 | the first engine build fails compiling a kernel (`nvcc`, `cannot find -lcudart`) | CUDA toolkit problem: `bash integration/build_sparsespec_env.sh --check` names it |

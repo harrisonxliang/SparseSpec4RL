@@ -26,7 +26,6 @@ RUN_ENV_VARS = ("SEED", "STEPS", "EXP_NAME", "SPARSESPEC_ENGINE", "MODEL_PATH", 
 
 EXPECTED_ROLLOUT_CHANGES = {
     ROLLOUT + "name": "sparsespec",
-    ROLLOUT + "tensor_model_parallel_size": "1",
     ROLLOUT + "sparsespec.engine": "sparsespec",
     ROLLOUT + "sparsespec.spec_stride": "8",
     ROLLOUT + "sparsespec.budget_ratio": "0.05",
@@ -281,7 +280,7 @@ def test_dry_run_prints_exactly_what_the_real_run_passes_to_verl(tk, dry_run, ru
     log_run = [c for c in calls if "log_run.py" in c]
     assert len(log_run) == 1
     assert "--engine sparsespec" in log_run[0] and "--exp-name sparsespec_seed0" in log_run[0]
-    assert "--seed 0 --steps 100" in log_run[0] and "--config-version v1" in log_run[0]
+    assert "--seed 0 --steps 100" in log_run[0] and "--config-version v2" in log_run[0]
     assert (repo_copy.root / "baseline" / "logs" / "sparsespec_seed0.log").read_text().startswith("step:1")
 
 
@@ -425,7 +424,8 @@ def test_inherited_rollout_values_equal_the_baselines(dry_run, baseline_override
         k for k in flat_ours.keys() | flat_base.keys() if flat_ours.get(k, "<absent>") != flat_base.get(k, "<absent>")
     }
     assert changed == set(EXPECTED_ROLLOUT_CHANGES) | EXPERIMENT_KEYS
-    assert flat_base[ROLLOUT + "tensor_model_parallel_size"] == 2  # verl's default, harmless for vLLM on 1 GPU
+    # set in grpo_base.sh for both arms (v2): verl's default 2 fails its world-size check on 1 GPU
+    assert flat_base[ROLLOUT + "tensor_model_parallel_size"] == flat_ours[ROLLOUT + "tensor_model_parallel_size"] == 1
     assert flat_base[ROLLOUT + "calculate_log_probs"] is False
 
 

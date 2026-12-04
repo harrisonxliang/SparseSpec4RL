@@ -11,7 +11,8 @@
 # GRPO, 64 prompts/step x G=8, temperature 1.0, max response 8192 (drop to
 # 4096 only if the step budget forces it — that is a CONFIG_VERSION bump).
 # =============================================================================
-export CONFIG_VERSION=v1
+# v2: rollout.tensor_model_parallel_size=1 (verl's default 2 cannot start on 1 GPU)
+export CONFIG_VERSION=v2
 
 export MODEL_PATH=${MODEL_PATH:-Qwen/Qwen3-0.6B}
 export DATA_DIR=${DATA_DIR:-$HOME/data/sparsespec_baseline}
@@ -46,6 +47,8 @@ BASE_ARGS=(
 
     # Rollout engine — the ONLY block the SparseSpec arm may change.
     actor_rollout_ref.rollout.name=vllm
+    # One GPU: verl's default (2) fails its world-size check at startup.
+    actor_rollout_ref.rollout.tensor_model_parallel_size=1
     actor_rollout_ref.rollout.temperature=1.0
     actor_rollout_ref.rollout.top_p=1.0
     actor_rollout_ref.rollout.top_k=-1
@@ -71,5 +74,9 @@ BASE_ARGS=(
     trainer.save_freq=25
     trainer.test_freq=-1
     trainer.val_before_train=False
-    trainer.logger=['console']
+    # Logging only; does not affect training, so no CONFIG_VERSION bump.
+    # Default stays console-only (the gate CPU tests assert it). For W&B, set it
+    # per run: TRAINER_LOGGER='[console,wandb]' (keep console: parse_timing.py
+    # reads the console log) and export WANDB_API_KEY.
+    trainer.logger="${TRAINER_LOGGER:-[console]}"
 )
