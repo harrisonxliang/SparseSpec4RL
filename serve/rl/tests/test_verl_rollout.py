@@ -791,6 +791,15 @@ def test_config_engine_accepts_both_backends(tk):
         assert cfg.engine == engine
 
 
+def test_config_kv_cache_is_validated(tk):
+    parse = SparseSpecRolloutConfig.from_rollout_config
+    for kv_cache in ("pillar", "streaming"):  # streaming: the fixed-window ablation of replay/
+        assert parse(tk.make_rollout_config(**{"sparsespec.kv_cache": kv_cache})).kv_cache == kv_cache
+    for kv_cache in ("full", "Pillar", ""):
+        with pytest.raises(ValueError, match="kv_cache"):
+            parse(tk.make_rollout_config(**{"sparsespec.kv_cache": kv_cache}))
+
+
 def test_config_seed_falls_back_to_rollout_seed(tk):
     parse = SparseSpecRolloutConfig.from_rollout_config
     assert parse(tk.make_rollout_config()).seed == 0  # verl's rollout.yaml has no seed: 0, like vLLMRollout
@@ -1418,6 +1427,7 @@ def test_build_engine_passes_the_admission_settings_to_sparsespec_engine(tk, tin
             "kv_capacity_tokens": None,
             "transient_reserve_gb": None,
             "admission": "host_guard",
+            "async_cpu": False,
             "expected_max_prompt_len": PROMPT_LENGTH,
             "expected_max_new_tokens": RESPONSE_LENGTH,
         }

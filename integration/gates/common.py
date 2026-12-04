@@ -378,6 +378,10 @@ def add_engine_args(parser, *, mem_fraction: float = 0.45, max_batch_size: int =
     group.add_argument(
         "--kv-capacity-tokens", type=int, default=None, help="sparsespec: override the planned KV pool size"
     )
+    group.add_argument(
+        "--async-cpu", action="store_true",
+        help="sparsespec: upstream's async CPU scheduling / delayed verification (default synchronous)",
+    )  # fmt: skip
 
 
 def engine_opts_from_args(args) -> dict:
@@ -395,6 +399,8 @@ def engine_opts_from_args(args) -> dict:
     )
     if args.engine == "sparsespec" and args.kv_capacity_tokens is not None:
         opts["kv_capacity_tokens"] = args.kv_capacity_tokens
+    if args.engine == "sparsespec" and getattr(args, "async_cpu", False):
+        opts["async_cpu"] = True
     return opts
 
 

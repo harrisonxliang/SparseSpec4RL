@@ -12,10 +12,23 @@ offline job and exits. RL needs one engine for the whole training run that
 The engine is built the way ``run_inference`` builds it (same classes, same
 order); the differences are listed in ``SparseSpecEngine.__init__``.
 
+Two draft caches (``kv_cache``), both upstream classes:
+
+* ``pillar`` (default, the method under test): PillarAttn, the draft reads the
+  top-k tokens of the previous verify pass' attention scores.
+* ``streaming``: the fixed-window ablation, the draft reads the first
+  ``num_sink_tokens`` tokens plus the most recent ones (StreamingLLM-style),
+  at the same budget (``budget_ratio`` / ``num_min_budget``).
+
+Both get the SAME memory plan (sized for pillar's larger buffers), so the KV
+pool and therefore concurrency are identical and the two differ only in which
+tokens the draft attends to. Verification is full attention either way, so
+the output distribution is the target's for both.
+
 Requires CUDA, flashinfer (the fork in 3rdparty/), RAFT and triton. Importing
 this module on a machine without them fails; that is intentional (no stubs).
-One engine per process: the pillar KV-cache class keeps kernel buffers in
-class attributes.
+One engine per process: the KV-cache classes keep kernel buffers in class
+attributes.
 """
 
 from __future__ import annotations
@@ -40,6 +53,7 @@ from serve.model.config import ModelArgs
 from serve.model.graph_model import CUDAGraphModelWrapper
 from serve.model.model import KVPool, Transformer
 from serve.request.kv_cache_ptr.pillar import PillarCachePtr
+from serve.request.kv_cache_ptr.streaming import StreamingCachePtr
 from serve.request.request import Request
 from serve.rl.base import (
     FINISH_LENGTH,
@@ -68,12 +82,17 @@ from serve.rl.memory import (
     plan_memory,
     request_token_need,
 )
-from serve.rl.scheduler import RLSpecScheduler
+from serve.rl.scheduler import PLACEHOLDER, RLSpecScheduler
 from serve.rl.weights import load_weights_inplace, parameter_pointers, unique_parameter_bytes, verify_weights
 from serve.sampling.rejection_sampler import RejectionSampler
 from serve.utils import ctx_torch_default, dtype_to_bytes, global_logging_config, str_to_dtype
 
 logger = logging.getLogger(__name__)
+
+# draft caches the engine supports (``kv_cache``), see the module docstring
+KV_CACHE_CLASSES = {"pillar": PillarCachePtr, "streaming": StreamingCachePtr}
+# tokens at the start of the context the draft always reads (streaming: the sinks of the window)
+NUM_SINK_TOKENS = 4
 
 
 def resolve_model_dir(model_path: str) -> str:
@@ -150,6 +169,7 @@ class SparseSpecEngine(RolloutEngine):
         admission: str = "worst_case",
         expected_max_prompt_len: int | None = None,
         expected_max_new_tokens: int | None = None,
+        async_cpu: bool = False,
     ):
         """Build the engine like ``run_inference`` does. Differences:
 
@@ -166,14 +186,21 @@ class SparseSpecEngine(RolloutEngine):
           would switch the trainer in the same process to bf16-on-cuda).
         * Tied ``lm_head`` / ``embed_tokens`` share one storage again
           (``from_pretrained`` + ``.to(device)`` leaves two equal copies).
-        * Scheduling is synchronous (``async_cpu=False``), admission is
-          ``offloading`` with the guards in ``RLSpecScheduler``:
-          ``admission="worst_case"`` (default) or ``"host_guard"``.
+        * Scheduling is synchronous by default (``async_cpu=False``: the GPU
+          waits while the host processes each pass). ``async_cpu=True`` is
+          upstream's delayed verification (what its own scripts run): the next
+          pass is launched before the host processes the previous one; see
+          ``serve/rl/scheduler.py``. Admission is ``offloading`` with the
+          guards in ``RLSpecScheduler``: ``admission="worst_case"`` (default)
+          or ``"host_guard"``.
         * ``transient_reserve_gb=None`` reserves the worst-case sampler /
           verification scratch for ``max_batch_size`` (at least 2 GiB).
         * ``expected_max_prompt_len`` / ``expected_max_new_tokens`` (the
           rollout's prompt_length / response_length) let the workload checks
           run at construction instead of at the first long prompt.
+        * ``kv_cache="streaming"`` (the fixed-window ablation) keeps pillar's
+          memory plan and buffer limits, which are at least as large as what
+          the streaming class allocates, so both caches get the same KV pool.
         """
         if not logging.getLogger().hasHandlers():
             global_logging_config()
@@ -182,8 +209,12 @@ class SparseSpecEngine(RolloutEngine):
         # RUNBOOK tells the operator to read them: keep this package at INFO whatever the host chose
         # (only serve.rl; upstream's scheduler logs a heartbeat at INFO every 100 iterations).
         logging.getLogger("serve.rl").setLevel(logging.INFO)
-        if kv_cache != "pillar":
-            raise NotImplementedError(f"kv_cache={kv_cache!r}: the RL engine implements PillarAttn ('pillar') only")
+        if kv_cache not in KV_CACHE_CLASSES:
+            raise NotImplementedError(
+                f"kv_cache={kv_cache!r}: the RL engine implements {sorted(KV_CACHE_CLASSES)} "
+                "('full' has no draft, use stock vLLM for that)"
+            )
+        cache_cls = KV_CACHE_CLASSES[kv_cache]
         if batch_policy not in ("greedy", "naive"):
             # 'random' draws from Python's global RNG, which the engine does not own
             raise ValueError(f"batch_policy must be 'greedy' or 'naive', got {batch_policy!r}")
@@ -193,9 +224,10 @@ class SparseSpecEngine(RolloutEngine):
             raise ValueError(f"admission must be one of {ADMISSION_MODES}, got {admission!r}")
         if not torch.cuda.is_available():
             raise RuntimeError("SparseSpecEngine needs a CUDA device")
-        if PillarCachePtr._INITIALIZED != 0:
+        # PillarCachePtr subclasses StreamingCachePtr, so either one initialised marks the process as used
+        if PillarCachePtr._INITIALIZED != 0 or StreamingCachePtr._INITIALIZED != 0:
             raise RuntimeError(
-                "a SparseSpecEngine already exists in this process (the pillar KV-cache class keeps its kernel "
+                "a SparseSpecEngine already exists in this process (the KV-cache classes keep their kernel "
                 "buffers in class attributes); use one engine per process"
             )
 
@@ -211,6 +243,7 @@ class SparseSpecEngine(RolloutEngine):
         self.chunk_size = int(chunk_size)
         self.batch_policy = batch_policy
         self.admission = admission
+        self.async_cpu = bool(async_cpu)
         self.device = torch.device(device)
         self.dtype = str_to_dtype(dtype)
         self._closed = False
@@ -224,6 +257,7 @@ class SparseSpecEngine(RolloutEngine):
         self._process_peak_alloc = 0
         self._process_peak_reserved = 0
         self._warned_inflight_cap: set = set()
+        self._last_timeline: dict | None = None
 
         init_start = time.perf_counter()
         gc.collect()
@@ -266,6 +300,7 @@ class SparseSpecEngine(RolloutEngine):
                 )
             check_prob_offsets(self.max_batch_size, self.spec_stride, self.chunk_size, self.config.vocab_size)
 
+            # pillar's constants for both caches (see the class docstring): the plan stays identical
             self.limits = EngineLimits(
                 max_total_draft_kv_len=PillarCachePtr.MAX_TOTAL_DRAFT_KV_LEN,
                 max_total_verify_kv_len=PillarCachePtr.MAX_TOTAL_VERIFY_KV_LEN,
@@ -316,10 +351,10 @@ class SparseSpecEngine(RolloutEngine):
                 "spec_stride": self.spec_stride,
                 "budget_ratio": self.budget_ratio,
                 "num_min_budget": self.num_min_budget,
-                "num_sink_tokens": 4,
+                "num_sink_tokens": NUM_SINK_TOKENS,
                 "max_batch_size": self.max_batch_size,
             }
-            PillarCachePtr.initialize_class_metadata(
+            cache_cls.initialize_class_metadata(
                 dtype=self.dtype,
                 head_dim=self.config.head_dim,
                 num_qo_heads=self.config.num_qo_heads,
@@ -336,7 +371,7 @@ class SparseSpecEngine(RolloutEngine):
                 capacity=self.plan.kv_capacity_tokens,
                 device=str(self.device),
                 dtype=self.dtype,
-                kv_cache_class=PillarCachePtr,
+                kv_cache_class=cache_cls,
                 page_size=1,
                 vanilla_backend=False,
                 cpu_capacity=self.plan.cpu_capacity_tokens,
@@ -600,7 +635,7 @@ class SparseSpecEngine(RolloutEngine):
             "kv_cache": self.kv_cache,
             "eos_token_id": list(eos),
             "enable_wandb": False,
-            "async_cpu": False,
+            "async_cpu": self.async_cpu,
             "enable_cuda_graph": self.cuda_graph,
             "chunk_size": self.chunk_size,
             "batch_policy": self.batch_policy,
@@ -685,6 +720,9 @@ class SparseSpecEngine(RolloutEngine):
             token_ids, logprobs, reasons = [], [], []
             for request in requests:
                 response = list(request.token_ids[request.len_input :])
+                if PLACEHOLDER in response:
+                    # async scheduling: a token the host never read back (see RLSpecScheduler)
+                    raise RuntimeError(f"request {request.request_id}: response contains the async placeholder token")
                 toks, lps, reason = finalize_response(
                     response, request.rl_logprobs if return_logprobs else None, max_new_tokens, eos_set
                 )
@@ -699,6 +737,13 @@ class SparseSpecEngine(RolloutEngine):
                 logprobs.append(lps)
                 reasons.append(reason)
 
+            # seconds since the start of generate(), for the replay harness's long-tail metrics
+            # (diagnostics only: a missing time is None, never an error that could stop a training step)
+            finish_times = [getattr(request, "rl_finish_time", None) for request in requests]
+            self._last_timeline = {
+                "finish_s": [None if t is None else t - start for t in finish_times],
+                "iters": [(t - start, running, inflight) for t, running, inflight in scheduler.rl_timeline],
+            }
             rl = scheduler.rl
             stats = empty_stats()
             stats.update(
@@ -837,6 +882,14 @@ class SparseSpecEngine(RolloutEngine):
             other,
             self.inflight_cap(longest_prompt, max_new_tokens, other),
         )
+
+    @property
+    def last_timeline(self) -> dict | None:
+        """Timeline of the most recent successful ``generate``: ``finish_s[i]`` is
+        when prompt i's response completed and ``iters`` holds ``(t, running,
+        in_flight)`` after every forward pass, all in seconds since the call
+        started. None before the first call."""
+        return self._last_timeline
 
     def memory_report(self) -> dict:
         """Planned vs measured memory, for logs and STATUS.md."""

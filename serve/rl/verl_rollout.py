@@ -23,10 +23,11 @@ contract lets the SparseSpec arm change)::
       spec_stride: 8
       budget_ratio: 0.05
       num_min_budget: 128
-      kv_cache: pillar
+      kv_cache: pillar                # or "streaming" (fixed-window ablation; replay only)
       max_batch_size: 64
       cuda_graph: true
       admission: worst_case           # or "host_guard" (see serve/rl/scheduler.py)
+      async_cpu: false                # true: upstream's delayed verification (GPU not idle between passes)
       # optional: seed, chunk_size, cpu_offload_ratio, kv_capacity_tokens,
       #           transient_reserve_gb
 """
@@ -87,6 +88,7 @@ class SparseSpecRolloutConfig:
     kv_capacity_tokens: int | None = None
     transient_reserve_gb: float | None = None  # None -> worst case for max_batch_size, at least 2 GiB
     admission: str = "worst_case"
+    async_cpu: bool = False
 
     @classmethod
     def from_rollout_config(cls, rollout_config) -> "SparseSpecRolloutConfig":
@@ -106,11 +108,15 @@ class SparseSpecRolloutConfig:
         cfg.num_min_budget = int(cfg.num_min_budget)
         cfg.max_batch_size = int(cfg.max_batch_size)
         cfg.cuda_graph = bool(cfg.cuda_graph)
+        cfg.async_cpu = bool(cfg.async_cpu)
         cfg.seed = int(cfg.seed)
         cfg.chunk_size = int(cfg.chunk_size)
         cfg.cpu_offload_ratio = float(cfg.cpu_offload_ratio)
         if cfg.transient_reserve_gb is not None:
             cfg.transient_reserve_gb = float(cfg.transient_reserve_gb)
+        cfg.kv_cache = str(cfg.kv_cache)
+        if cfg.kv_cache not in ("pillar", "streaming"):
+            raise ValueError(f"rollout.sparsespec.kv_cache must be 'pillar' or 'streaming', got {cfg.kv_cache!r}")
         cfg.admission = str(cfg.admission)
         if cfg.admission not in ("worst_case", "host_guard"):
             raise ValueError(
@@ -150,6 +156,7 @@ def build_engine(model_path: str, rollout_config, ss: SparseSpecRolloutConfig) -
         kv_capacity_tokens=ss.kv_capacity_tokens,
         transient_reserve_gb=ss.transient_reserve_gb,
         admission=ss.admission,
+        async_cpu=ss.async_cpu,
         expected_max_prompt_len=int(rollout_config.prompt_length),
         expected_max_new_tokens=int(rollout_config.response_length),
     )

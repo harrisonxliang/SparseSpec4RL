@@ -102,6 +102,18 @@ def _defined_members(cls: ast.ClassDef) -> set[str]:
     return names
 
 
+def _class_constants(tree, name: str) -> dict:
+    """Class-level ``NAME = <constant expression>`` assignments of one class, evaluated (e.g. ``6 * 1024``)."""
+    values = {}
+    for stmt in _class(tree, name).body:
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+            try:
+                values[stmt.targets[0].id] = eval(compile(ast.Expression(stmt.value), "<const>", "eval"), {}, {})
+            except Exception:  # not a plain constant (e.g. torch.float16)
+                continue
+    return values
+
+
 def _string_keys_read(node, container: str) -> set[str]:
     """Keys read as ``<container>["key"]`` (loads only), e.g. container="kwargs" or "self._args"."""
     keys = set()
@@ -236,12 +248,14 @@ def test_engine_supplies_every_job_argument_the_schedulers_read(src):
             "chunk_size", "kv_cache", "spec_stride", "batch_policy"} <= required  # fmt: skip
     assert required <= supplied, f"job arguments read upstream but not supplied: {sorted(required - supplied)}"
 
-    # the modes RLSpecScheduler insists on (it raises NotImplementedError otherwise)
+    # the admission policy RLSpecScheduler insists on (it raises NotImplementedError otherwise)
     literal = {
         k.value: ast.literal_eval(v) for k, v in zip(job_args.keys, job_args.values) if isinstance(v, ast.Constant)
     }
     assert literal["admit_policy"] == "offloading"
-    assert literal["async_cpu"] is False
+    # scheduling mode: the engine's own switch (default synchronous), see serve/rl/scheduler.py
+    async_value = {k.value: ast.unparse(v) for k, v in zip(job_args.keys, job_args.values)}["async_cpu"]
+    assert async_value == "self.async_cpu"
     assert literal["tp_ranks"] == 1
     # the scheduler is given the job arguments, the admission budget, the admission mode, the per-call
     # in-flight cap and whether to collect log-probs (generate's return_logprobs)
@@ -267,8 +281,10 @@ def test_engine_supplies_every_job_argument_the_schedulers_read(src):
 
 def test_cache_class_initialisation_gets_what_it_reads(src):
     engine_init = _functions(_class(src(ENGINE)[1], "SparseSpecEngine"))["__init__"]
-    call = _calls(engine_init, "PillarCachePtr.initialize_class_metadata")
+    # one call, on the class picked from KV_CACHE_CLASSES (pillar or the streaming ablation)
+    call = _calls(engine_init, "cache_cls.initialize_class_metadata")
     assert len(call) == 1 and not call[0].args
+    assert "cache_cls = KV_CACHE_CLASSES[kv_cache]" in ast.unparse(engine_init)
     passed = _keywords(call[0])
     spec_keys = _dict_keys(_dict_literal(engine_init, "self._spec_args"))
 
@@ -398,6 +414,16 @@ def test_attributes_read_on_upstream_objects_exist(src):
     used = set(re.findall(r"\bPillarCachePtr\.([A-Za-z_]\w*)", engine_text))
     assert {"MAX_TOTAL_DRAFT_KV_LEN", "MAX_TOTAL_VERIFY_KV_LEN", "MAX_LEN_SELECTED_KV_CACHE", "_INITIALIZED"} <= used
     assert used <= cache_members, sorted(used - cache_members)
+    streaming = _defined_members(_class(src(CACHE_STREAMING)[1], "StreamingCachePtr")) | _defined_members(
+        _class(src(CACHE_BASE)[1], "FullCachePtr")
+    )
+    used = set(re.findall(r"\bStreamingCachePtr\.([A-Za-z_]\w*)", engine_text))
+    assert "_INITIALIZED" in used and used <= streaming, sorted(used - streaming)
+    # the streaming class must not need a buffer larger than the pillar limits the memory plan is sized with
+    stream_consts = _class_constants(src(CACHE_STREAMING)[1], "StreamingCachePtr")
+    pillar_consts = _class_constants(src(CACHE_PILLAR)[1], "PillarCachePtr")
+    assert stream_consts["MAX_LEN_SELECTED_KV_CACHE"] <= pillar_consts["MAX_LEN_SELECTED_KV_CACHE"]
+    assert stream_consts["NUM_LAYERS"] == stream_consts["NUM_KV_HEADS"] == 1
     sampler = _defined_members(_class(src(REJECTION_SAMPLER)[1], "RejectionSampler"))
     assert set(re.findall(r"\bRejectionSampler\.([A-Za-z_]\w*)", engine_text)) <= sampler
 

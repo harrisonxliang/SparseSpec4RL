@@ -49,6 +49,23 @@ SPARSESPEC_ADMISSION=${SPARSESPEC_ADMISSION:-worst_case}
 # also stops the engine from collecting them, to measure their cost).
 SPARSESPEC_CALC_LOGPROBS=${SPARSESPEC_CALC_LOGPROBS:-True}
 
+# Scheduling of the engine (serve/rl/scheduler.py):
+#   False = synchronous: the GPU waits while the host processes every pass
+#           (about 45% idle on the H100 at batch 64, profiled 2026-11-29);
+#   True  = upstream's delayed verification / async CPU scheduling, what
+#           upstream's own scripts run (--async_cpu): the next pass is launched
+#           before the host processes the previous one.
+SPARSESPEC_ASYNC=${SPARSESPEC_ASYNC:-False}
+# Async needs the forward stream and the verification stream to run concurrently.
+# verl's Ray runtime env sets CUDA_DEVICE_MAX_CONNECTIONS=1 (a Megatron setting;
+# verl/trainer/constants_ppo.py) unless the driver already has it, which puts all
+# streams in one hardware queue: on the H100 step 1 then took 1349 s of generation
+# with acceptance 3.00, vs 387 s / 6.34 with 8 (CUDA's default). FSDP on one GPU
+# does not need 1. The baseline arm ran with verl's 1 (vLLM uses one stream).
+if [ "$SPARSESPEC_ASYNC" = "True" ] || [ "$SPARSESPEC_ASYNC" = "true" ]; then
+    export CUDA_DEVICE_MAX_CONNECTIONS=8
+fi
+
 SPARSESPEC_ARGS=(
     # ---- rollout engine block: the only sanctioned diff vs baseline ----
     # Later overrides win in hydra, so these replace rollout.name=vllm from
@@ -67,6 +84,7 @@ SPARSESPEC_ARGS=(
     +actor_rollout_ref.rollout.sparsespec.max_batch_size=64
     +actor_rollout_ref.rollout.sparsespec.cuda_graph="$SPARSESPEC_CUDA_GRAPH"
     +actor_rollout_ref.rollout.sparsespec.admission="$SPARSESPEC_ADMISSION"
+    +actor_rollout_ref.rollout.sparsespec.async_cpu="$SPARSESPEC_ASYNC"
     # Diagnostics only: also return the engine's target log-probs so verl logs
     # training/rollout_probs_diff_* (engine vs actor) every step. The actor
     # still recomputes old_log_probs itself; the loss does not use these.
@@ -131,7 +149,7 @@ mkdir -p "$LOG_DIR" "$RESULTS_DIR" "$CKPT_ROOT/$EXP_NAME"
 LOG_FILE="$LOG_DIR/$EXP_NAME.log"
 
 START_TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-echo "[run_sparsespec] $EXP_NAME: seed=$SEED steps=$STEPS config=$CONFIG_VERSION engine=$SPARSESPEC_ENGINE cuda_graph=$SPARSESPEC_CUDA_GRAPH admission=$SPARSESPEC_ADMISSION calculate_log_probs=$SPARSESPEC_CALC_LOGPROBS"
+echo "[run_sparsespec] $EXP_NAME: seed=$SEED steps=$STEPS config=$CONFIG_VERSION engine=$SPARSESPEC_ENGINE cuda_graph=$SPARSESPEC_CUDA_GRAPH admission=$SPARSESPEC_ADMISSION async_cpu=$SPARSESPEC_ASYNC calculate_log_probs=$SPARSESPEC_CALC_LOGPROBS"
 echo "[run_sparsespec] logging to $LOG_FILE"
 
 set +e
