@@ -1,0 +1,39 @@
+SparseSpec gate run  host a78db6dcf7d8  commit d69992b9d7 (config-v2-tp1-wandb)  started 20261129T170222Z  ...
+GPU NVIDIA H100 80GB HBM3: 79.6 GiB total, 79.2 GiB free at start (needed 78.1); driver 595.112.07, CUDA 13.2
+Host RAM 2015.5 GiB total, 1641.2 GiB available at start; nproc 192; ulimit -l 8192
+env verl-sparsespec: torch 2.7.0+cu126 vllm 0.9.1 verl 0.5.0 fi 0.2.14.post1 patch applied
+env verl-baseline: torch 2.7.0+cu126 vllm 0.9.1 verl 0.5.0 fi - patch absent
+--------------------------------------------------------------------------------------------------------------
+stage                             res    time  result
+env                               PASS    51s  verl-sparsespec patch applied; verl-baseline patch absent
+cpu_tests                         FAIL 21m27s  670 passed, 7 failed, 5 skipped; first: test_verl_rollout.py...
+engine_import                     PASS    14s
+gpu_unit_tests                    PASS  3m59s  27 passed, 0 failed, 1 skipped
+gpu_unit_tests_offload            PASS  2m49s  3 passed, 0 failed, 25 skipped
+gate_3b_vllm                      PASS    34s  JSON written, pass=True
+gate_3b                           PASS  2m11s  three-way (SparseSpec / HF / stock vLLM)
+    3b engine_vs_hf             PASS  diverged 13/16, earliest at 14, largest margin 0.125, rule every dive...
+    3b vllm_vs_hf               PASS  diverged 12/16, earliest at 10, largest margin 0.25, rule every diver...
+    3b engine_vs_vllm           PASS  diverged 15/16, earliest at 10, largest margin 0.25, rule every diver...
+gate_3c_synthetic                 PASS  4m58s  reloaded 0.01665, round-trip 0.01565, neg-ctrl 0.187, bitwis...
+gate_3c_vllm_reference            PASS  1m38s  vLLM mean |dlogp| 0.01421 (n=481633, ckpt global_step_25)
+gate_3c_step25                    FAIL  4m22s  reloaded 0.01515, round-trip 0.01562, neg-ctrl 0.01904, bitw...
+8 stage(s) SKIP, not selected (STAGES / SKIP_STAGES): reference_plumbing gpu_unit_tests_host_guard
+gpu_unit_tests_offload_host_guard smoke_worst_case smoke_host_guard smoke_no_graph smoke_no_logprobs...
+--------------------------------------------------------------------------------------------------------------
+smoke runs: no timing CSV in this bundle
+cpu_offload_ratio note: n/a (smoke_compare JSON missing or has no note); host RAM 2015.5 GiB total, 1641.2 ...
+3c step-25 FAILED ONLY because the checkpoint is too close to the base model for the negative control
+(negative_control_underpowered; engine noise within 2x stock vLLM's). Step-50 rerun: paste the lines below as
+they are (stock vLLM first, then the gate; both write to the gates' default out-dir, not into this bundle).
+cd /root/ss
+C=/workspace/ckpts/sparsespec_baseline/vllm_baseline_seed0/hf/global_step_50
+D=/workspace/data/sparsespec_baseline
+/root/miniforge3/bin/conda run --no-capture-output -n verl-baseline env PYTHONPATH=. DATA_DIR="$D" python \
+  integration/gates/gate_c_vllm_reference.py --ckpt "$C" --tag step50
+/root/miniforge3/bin/conda run --no-capture-output -n verl-sparsespec env PYTHONPATH=. DATA_DIR="$D" python \
+  -m integration.gates.gate_c_reload --engine sparsespec --ckpt "$C" --tag sparsespec_step50 \
+  --vllm-reference baseline/results/sparsespec_checks/gate_c_vllm_reference_step50.json
+VERDICT: NOT PASSED - GPU unit tests incomplete; 3b PASS; 3c synthetic PASS; 3c step-25 FAIL (underpowered);
+3d not run
+send this file back: /workspace/gate_bundles/gates_a78db6dcf7d8_20261129T170222Z.tar.gz
