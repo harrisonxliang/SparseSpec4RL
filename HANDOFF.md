@@ -1,5 +1,7 @@
 # HANDOFF: build the SparseSpec env, run the gates, send back one file
 
+> **Historical note:** written before the GPU runs, for planning them. The runs have since finished on an H100 80GB, not the A100 40GB assumed here, and the final runs used async CPU scheduling. For results and how to reproduce them, see [README.md](README.md) and [results_h100/](results_h100/).
+
 For Harrison. You do three things on the A100 box: build one conda env, run one command, send back one
 tarball. None of this code has run on a GPU yet, so a failure may be a bug in a script rather than in
 your setup. When a script stops and prints the command that fixes the problem, run that and start it

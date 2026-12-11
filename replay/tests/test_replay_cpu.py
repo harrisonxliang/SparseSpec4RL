@@ -538,6 +538,8 @@ def test_run_replay_dry_run_plans_every_experiment(tmp_path):
         assert line.startswith(f"[replay] [{env}]"), line
         if "--arm sparsespec" in line:
             assert "--admission worst_case" in line
+        # vLLM 0.9.1 disables n-gram speculation when log-probs are requested
+        assert ("--no-logprobs" in line) == ("--arm vllm_ngram" in line), line
     assert sum("--arm sparsespec_streaming" in line for line in runs) == 1
     assert any("--step 0 " in line and "Qwen/Qwen3-0.6B" in line for line in runs)
     assert any(str(tmp_path / "ckpts" / "vllm_baseline_seed0" / "hf" / "global_step_100") in line for line in runs)

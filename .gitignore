@@ -192,3 +192,10 @@ integration/.verl-0.5.0/
 
 # logs written by the integration scripts
 integration/logs/
+
+# SparseSpec4RL: the H100 run's small outputs are committed (see results_h100/README.md);
+# the raw pod download they were taken from is not (hundreds of MB).
+!results_h100/
+!results_h100/**
+results_pod1/
+results_rerun/

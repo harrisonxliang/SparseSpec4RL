@@ -1,5 +1,7 @@
 # RUNBOOK: SparseSpec rollout backend on the A100 box
 
+> **Historical note:** written before the GPU runs, for planning them. The runs have since finished on an H100 80GB, not the A100 40GB assumed here, and the final runs used async CPU scheduling. For results and how to reproduce them, see [README.md](README.md) and [results_h100/](results_h100/).
+
 Everything on branch `sparsespec-verl-backend` was written on a machine without a GPU. The CPU-only parts
 were run there; nothing that needs CUDA, flashinfer or vLLM has been executed yet. `HANDOFF.md` is the
 one-page version of sections 1 to 3 for whoever runs the box. `STATUS.md` says what is verified, records

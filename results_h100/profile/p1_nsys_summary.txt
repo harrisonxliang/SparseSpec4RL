@@ -1,0 +1,41 @@
+window 29.99 s; GPU busy 16.34 s (54.5%); idle 45.5%
+  gaps      0-10       us: 1356475 gaps,   1.09 s total
+  gaps     10-100      us:  170460 gaps,   4.98 s total
+  gaps    100-1000     us:   16508 gaps,   7.30 s total
+  gaps   1000-1000000000 us:     174 gaps,   0.27 s total
+
+kernels: 1377907 launches, 15.74 s; top 20 by time:
+   42.0%    6.610 s    85904x  PersistentKernelTemplate
+   20.7%    3.258 s    85904x  PersistentAttentionScoreKernelTemplate
+    3.8%    0.598 s    81060x  nvjet_tst_64x16_64x16_1x2_h_bz_TNT
+    3.7%    0.588 s    81060x  nvjet_tst_96x64_64x10_1x2_h_bz_TNN
+    3.1%    0.489 s    81060x  nvjet_tst_24x64_64x16_4x2_v_bz_TNN
+    3.0%    0.473 s    81060x  nvjet_tst_64x64_64x13_2x1_v_bz_TNT
+    2.6%    0.406 s   171808x  QKRMSNormKernel
+    2.5%    0.391 s     3068x  _triton_fused_sampling_kernel
+    2.4%    0.373 s   174876x  RMSNormKernel
+    2.3%    0.357 s    85904x  BatchQKApplyRotaryPersistentKernel
+    2.2%    0.347 s     2895x  nvjet_tst_192x128_64x5_2x1_v_bz_coopB_TNT
+    2.1%    0.326 s     9204x  batch_copy_tensor_kernel
+    1.6%    0.254 s   177970x  vectorized_elementwise_kernel
+    1.5%    0.235 s    85904x  AppendPagedKVCacheGraphKernel
+    1.2%    0.195 s     3068x  sample_recovered_tokens_kernel
+    1.1%    0.168 s    31022x  distribution_elementwise_grid_stride_kernel
+    1.0%    0.150 s    85904x  act_and_mul_kernel
+    0.8%    0.131 s     3069x  BatchTopkKernel
+    0.5%    0.078 s     6137x  elementwise_kernel
+    0.4%    0.067 s     3069x  update_selected_indices_kernel
+
+CUDA runtime API (host side), top 12 by time:
+   15.780 s ( 52.6% of window)    162643x  cudaMemcpyAsync_v3020
+    2.223 s (  7.4% of window)      3068x  cudaGraphLaunch_v10000
+    0.302 s (  1.0% of window)     55240x  cudaStreamSynchronize_v3020
+    0.295 s (  1.0% of window)     52528x  cudaLaunchKernel_v7000
+    0.182 s (  0.6% of window)     27615x  cuLaunchKernel
+    0.023 s (  0.1% of window)     65112x  cudaStreamIsCapturing_v10000
+    0.021 s (  0.1% of window)      9207x  cudaEventQuery_v3020
+    0.020 s (  0.1% of window)     12276x  cudaEventRecord_v3020
+    0.007 s (  0.0% of window)      3068x  cudaStreamWaitEvent_v3020
+    0.007 s (  0.0% of window)      3069x  cudaEventCreateWithFlags_v3020
+    0.004 s (  0.0% of window)      3069x  cudaEventDestroy_v3020
+    0.000 s (  0.0% of window)       158x  cudaGetDevice_v3020

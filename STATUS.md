@@ -1,5 +1,7 @@
 # STATUS: SparseSpec as a verl 0.5.0 rollout backend
 
+> **Historical note:** written before the GPU runs, for planning them. The runs have since finished on an H100 80GB, not the A100 40GB assumed here, and the final runs used async CPU scheduling. For results and how to reproduce them, see [README.md](README.md) and [results_h100/](results_h100/).
+
 Branch `sparsespec-verl-backend`, updated 2026-11-28. For Harrison: `HANDOFF.md`. Details per gate and
 manual reruns: `RUNBOOK.md`.
 

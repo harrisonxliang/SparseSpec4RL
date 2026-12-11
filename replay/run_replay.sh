@@ -129,6 +129,9 @@ replay() {
     case "$arm" in
         sparsespec*) cmd+=(--admission "$SPARSESPEC_ADMISSION")
             [ "$SPARSESPEC_ASYNC" = "1" ] && cmd+=(--async-cpu) ;;
+        # vLLM 0.9.1 turns speculative decoding off for requests that ask for log-probs
+        # (v1/spec_decode/utils.py), so with them on this arm silently runs as plain vLLM.
+        vllm_ngram*) cmd+=(--no-logprobs) ;;
     esac
     [ "$FORCE" = "1" ] && cmd+=(--force)
     # shellcheck disable=SC2206  # EXTRA_ARGS is a word list on purpose
