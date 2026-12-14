@@ -24,7 +24,7 @@ temperature 1.0, responses up to 8,192 tokens, 100 steps, one seed per arm.
 | Accepted drafts per verify cycle, of 8 (bonus token not counted) | | 5.43 mean over training | paper: 6.16 |
 | Mean training step | 590.5 s | 482.4 s | |
 | 100 training steps | 16.4 h | 13.4 h | **1.22×** |
-| MATH-500 pass@1 at step 100 (95% CI ±3.5 points) | 66.3% | 67.9% | |
+| MATH-500 pass@1 at step 100 (95% CI ±3.5 points) | 66.4% | 67.9% | |
 
 vLLM's own n-gram speculation reaches 1.32×. On the same weights and prompts, none of 24 tests (reward,
 length, truncation; Bonferroni-corrected) finds a difference between SparseSpec's outputs and vLLM's.
